@@ -187,6 +187,11 @@ pub fn validate(config: &mut Resolved) -> Result<(), ValidationError> {
             "agent.handoff_drain_grace_ms must be >= 0 (0 = no drain)".to_string(),
         ));
     }
+    if config.agent.kubeconfig.contains(':') {
+        return Err(ValidationError::InvalidAgent(
+            "agent.kubeconfig must be one path, not a colon-separated KUBECONFIG list".into(),
+        ));
+    }
     let cmd = if config.agent.backend == "codex" {
         &config.codex.command
     } else {
@@ -680,6 +685,15 @@ mod tests {
     #[test]
     fn validate_ok() {
         assert!(validate(&mut valid()).is_ok());
+    }
+
+    #[test]
+    fn agent_kubeconfig_rejects_a_config_list() {
+        let mut c = valid();
+        c.agent.kubeconfig = "/agent/config:/operator/admin".into();
+        assert!(
+            matches!(validate(&mut c), Err(ValidationError::InvalidAgent(message)) if message.contains("one path"))
+        );
     }
 
     // Mirrors Go `TestValidateUnsupportedKind`.

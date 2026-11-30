@@ -122,6 +122,8 @@ pub struct ProjectStatus {
 /// The synchronous runtime view (upstream §13.3). Mirrors Go `Snapshot`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
+    /// Empty when the opt-in cluster credential posture is inactive.
+    pub agent_kubeconfig: String,
     pub generated_at: DateTime<Utc>,
     pub running: Vec<RunningRow>,
     pub retrying: Vec<RetryRow>,
@@ -272,6 +274,11 @@ impl Orchestrator {
         retrying.sort_by(|a, b| a.issue_identifier.cmp(&b.issue_identifier));
 
         Snapshot {
+            agent_kubeconfig: self
+                .eff
+                .as_ref()
+                .map(|e| e.cfg.agent.kubeconfig.clone())
+                .unwrap_or_default(),
             generated_at: now,
             running,
             retrying,

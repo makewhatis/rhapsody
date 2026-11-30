@@ -1562,6 +1562,7 @@ pub(crate) fn fixed_instant() -> DateTime<Utc> {
 /// The empty (never-published) snapshot — zero time, empty lists. Mirrors Go `orchestrator.Snapshot{}`.
 pub(crate) fn empty_snapshot() -> Snapshot {
     Snapshot {
+        agent_kubeconfig: String::new(),
         generated_at: epoch(),
         running: Vec::new(),
         retrying: Vec::new(),

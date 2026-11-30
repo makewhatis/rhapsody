@@ -119,6 +119,40 @@ opens a 0.3.7 store. These are the behaviour changes a 0.3.6 installation will n
 
 ## WORKFLOW.md configuration
 
+### Agent cluster credentials
+
+Opt in to a dedicated agent kubeconfig for every Claude/OpenCode work, review, lead and manager run:
+
+```yaml
+agent:
+  kubeconfig: ~/.rhapsody/agent-kubeconfig
+```
+
+The path expands `~` and resolves relative to WORKFLOW.md. It must name one file, not a
+colon-separated `KUBECONFIG` list. Empty or absent preserves the inherited environment and harness
+configuration. With the key set, every turn replaces inherited `KUBECONFIG` and drops
+`DIGITALOCEAN_ACCESS_TOKEN`, `DIGITALOCEAN_TOKEN` and `DO_TOKEN`. New runs use reloaded settings;
+existing sessions keep their dispatch-time setting. The daemon never provisions or reads this file.
+
+Provision the file separately with `home-agent` and `studio-prod-agent` ServiceAccount contexts.
+Cluster RBAC grants reads of pods, logs, events and deployments on home and studio-prod, and writes
+only in `agent-scratch` on home. This setting selects credentials; RBAC on those clusters defines
+their authority. For example, agents can run `kubectl --context home-agent get pods -A` and
+`kubectl --context studio-prod-agent logs -n <namespace> <pod>`.
+
+Per-run harness permissions deny reading the operator's `~/.kube`, macOS/Linux doctl config,
+`~/.config/gcloud` and `~/.ssh`. File-read rules exempt the configured agent kubeconfig inside
+`~/.kube`; shell rules conservatively deny command text naming any protected directory, including
+an explicit agent-kubeconfig path there. Prefer the path above and let kubectl use `KUBECONFIG`.
+These harness rules are guardrails, not an OS sandbox: shell patterns cannot stop an arbitrary
+program from opening a file indirectly, or express a reliable single-file shell exception.
+Manager tools remain disabled under their existing posture.
+
+Turn-start logs name the configured path. `rhapsodyd teams show <identity|profile>` reports it as
+active, and `/api/v1/state` includes `agent_kubeconfig: {active: true, path: ...}` only while enabled
+(absence means inactive). Harness-reported permission refusals produce an `agent tool permission
+denied` warning without logging credential-bearing tool content.
+
 ### Landing-line width
 
 For repositories requiring branches to be up to date before merging, ticketless auto-merge
@@ -287,6 +321,15 @@ and the existing Reviews API adds `held: "rhapsody:hold"` only to held watch row
 label restarts the draft-poke budget at zero. Poke comments remind authors to honour ticket or
 operator instructions to keep a draft. This extends the Rhapsody-only review subsystem; whole-ticket
 `rhapsody:human` holds and Go-owned API shapes, schemas and parity fixtures are unchanged.
+
+### Dedicated agent cluster credentials (STUDIO-2396)
+
+The Go reference has no `agent.kubeconfig`. This opt-in setting replaces agent cluster credentials,
+withholds DigitalOcean environment tokens, installs harness read/shell deny rules for operator
+credential directories, and reports activation in turn logs, Teams inspection and the state API.
+It applies to both harnesses and every run posture. Unset workflows retain the original environment,
+argv and state shape. See [Agent cluster credentials](#agent-cluster-credentials) for setup, RBAC
+expectations and the shell-rule limitations.
 
 ### Ticket-level token-ceiling holds and operator release (STUDIO-2372)
 

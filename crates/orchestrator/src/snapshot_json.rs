@@ -46,6 +46,9 @@ pub fn render(s: &Snapshot) -> Value {
         },
         "rate_limits": s.rate_limits.iter().map(rate_limit_json).collect::<Vec<_>>(),
     });
+    if !s.agent_kubeconfig.is_empty() {
+        out["agent_kubeconfig"] = json!({"active": true, "path": s.agent_kubeconfig});
+    }
     // STUDIO-880: the drain key is emitted ONLY while a drain is armed.
     //
     // That conditional is deliberate and load-bearing. `/api/v1/state` is byte-pinned to the Go
@@ -460,6 +463,18 @@ mod tests {
         assert!(
             rendered.get("drain").is_none(),
             "a non-draining daemon must serve the Go-identical payload, got: {rendered}"
+        );
+    }
+
+    #[test]
+    fn cluster_posture_is_visible_only_when_enabled() {
+        let o = Orchestrator::new("WORKFLOW.md");
+        let mut snapshot = o.build_snapshot();
+        assert!(render(&snapshot).get("agent_kubeconfig").is_none());
+        snapshot.agent_kubeconfig = "/fake/agent-kubeconfig".into();
+        assert_eq!(
+            render(&snapshot)["agent_kubeconfig"],
+            json!({"active": true, "path": "/fake/agent-kubeconfig"})
         );
     }
 

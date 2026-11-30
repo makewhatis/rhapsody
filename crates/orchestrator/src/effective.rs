@@ -347,6 +347,7 @@ fn harness_spec_from_cfg(cfg: &Config) -> HarnessSpec {
 /// the Linear credential from the agent is not a billing decision.
 fn opencode_config_from_cfg(cfg: &Config) -> opencode::Config {
     opencode::Config {
+        kubeconfig: cfg.agent.kubeconfig.clone(),
         command: cfg.opencode.command.clone(),
         model: cfg.opencode.model.clone(),
         variant: cfg.opencode.variant.clone(),
@@ -372,6 +373,7 @@ fn opencode_config_from_cfg(cfg: &Config) -> opencode::Config {
 /// `claudeConfigFromCfg`.
 fn claude_config_from_cfg(cfg: &Config) -> claude::Config {
     claude::Config {
+        kubeconfig: cfg.agent.kubeconfig.clone(),
         command: cfg.claude.command.clone(),
         model: cfg.claude.model.clone(),
         effort: cfg.claude.effort.clone(),
@@ -749,6 +751,24 @@ mod tests {
         };
         let decoded = decode(&def).expect("decode");
         resolve(decoded, "/tmp/wf").expect("resolve")
+    }
+
+    #[test]
+    fn cluster_credentials_reach_both_global_and_routed_harness_knobs() {
+        let cfg = decode_cfg("agent:\n  kubeconfig: agent-config\n", "body");
+        for harness in [HarnessId::Claude, HarnessId::Opencode] {
+            let path = match knobs_for_harness(&cfg, harness) {
+                HarnessKnobs::Claude(c) => {
+                    assert_eq!(
+                        rhapsody_agent::manager::manager_config(&c, "mcp.json").kubeconfig,
+                        c.kubeconfig
+                    );
+                    c.kubeconfig
+                }
+                HarnessKnobs::Opencode(c) => c.kubeconfig,
+            };
+            assert_eq!(path, "/tmp/wf/agent-config");
+        }
     }
 
     const CLAUDE_WF: &str = "\

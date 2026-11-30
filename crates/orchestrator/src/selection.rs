@@ -1202,6 +1202,7 @@ mod tests {
     #[test]
     fn from_agent_reads_the_global_tier() {
         let agent = rhapsody_config::Agent {
+            kubeconfig: String::new(),
             backend: "opencode".to_string(),
             provider: "fireworks".to_string(),
             model: "m".to_string(),

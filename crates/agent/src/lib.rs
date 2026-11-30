@@ -19,6 +19,7 @@
 //!   `time.Time` used as unset-able) become `Option<…>`.
 
 pub mod claude;
+pub mod cluster;
 pub mod dispatch;
 pub mod fake;
 pub mod harness;
