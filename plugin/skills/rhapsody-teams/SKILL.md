@@ -80,16 +80,15 @@ label existed.
 ⚠️ **It is also a merge lock, and the one that also refuses the run a draft-poke summons would
 start.** A pull request whose **origin ticket** currently wears `rhapsody:human` is never merged by
 `review.auto_merge`, whatever its review state: the watcher logs `auto-merge: the origin ticket is
-held for a human; not merging` on every tick. That is the second of a pull request's **two
-independent merge locks** — the first being the draft state — and it is why an operator gating a
-high-blast-radius pull request sets **both**: the draft withholds it from auto-merge, and the label
-refuses every dispatch that could re-engage the author. A held draft is intentionally parked:
+held for a human; not merging` on every tick. This is the **whole-ticket hold**: it refuses every
+dispatch that could re-engage the author. For just one PR, use a draft plus the PR-level
+`rhapsody:hold` label instead (see the merge locks below). A human-held draft is intentionally parked:
 the daemon posts **no draft-poke comment**, starts no draft-exhaustion manager turn and sends no
 draft escalation. Reconciliation reports it as *held for a human*. Removing the label restarts the
 draft-poke budget at zero, so the next observed draft gets its first poke and a full grace window. The
 lock bites only for a pull request that traces back to an **origin ticket** — the daemon's own join
-from `introduced_by` — so one with no origin ticket has only the draft lock. Remove the label to
-release both the dispatch and the merge.
+from `introduced_by` — so one with no origin ticket still has the draft and per-PR hold locks. Remove
+the ticket label to release both the dispatch and the merge.
 
 ⚠️ **`resume-hold` lifts the hold but does not raise the ceiling.** The job page's "Human step done →
 resume" removes the label, records the operator's note and requeues the ticket, but it deliberately
@@ -404,15 +403,16 @@ repository allows it, the daemon updates the branch itself, which moves the head
 review round rather than merging (see `operating.md` for the two GitHub repository settings this
 depends on).
 
-⚠️ **A pull request has two independent merge locks, and auto-merge honours both.** The first is the
+⚠️ **A pull request has three independent merge locks, and auto-merge honours all three.** The first is the
 pull request being a **draft** — auto-merge refuses a draft outright, however green and however
 approved. The second is its **origin ticket** carrying `rhapsody:human` — auto-merge refuses a held
 ticket's pull request on every tick, logging `auto-merge: the origin ticket is held for a human; not
 merging` (`reviewwatch.rs`), and it fails **closed**: a daemon that has not yet completed a selection
-pass treats the hold set as unknown and refuses the merge too. Either lock alone stops the merge. The
-label is the stronger of the two, because it also refuses **every dispatch** — the draft-poke summons
-included — so an operator who wants a high-blast-radius pull request left entirely to a human sets
-**both** (see the `rhapsody:human` section above).
+pass treats the hold set as unknown and refuses the merge too. The third is **`rhapsody:hold` on the
+PR itself**: it refuses auto-merge and suppresses draft pokes and draft-exhaustion escalation for
+that PR, while other work on the ticket can still run. Use a draft plus this per-PR label to hold
+one PR, or `rhapsody:human` for a whole-ticket hold that also refuses **every dispatch** (see above
+and `operating.md`).
 
 **`auto_merge` can be scoped per project.** The top-level `teams.review.auto_merge` is the
 installation-wide default; a top-level `projects:` entry overrides it for the Linear project

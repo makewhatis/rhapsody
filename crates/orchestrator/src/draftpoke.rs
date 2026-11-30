@@ -3,7 +3,7 @@
 //! **No Go v0.4.0 counterpart.** Ticketless review is a Rhapsody addition end to end, and this is
 //! the backstop the first run of it left out.
 //!
-//! # Why a draft is never right here, and why the daemon still cannot fix it
+//! # Why an unheld draft needs attention, and why the daemon still cannot fix it
 //!
 //! A draft exists to withhold a pull request from reviewers until it is worth their attention.
 //! Rhapsody's reviewers are dispatched by the daemon, not by a notification, so a draft buys
@@ -11,6 +11,10 @@
 //! in the pipeline ever marks one ready. On 2026-09-17 makewhatis/booch#537 sat approved and green
 //! for **4h55m** for exactly this reason, auto-merge refusing it 146 times, until a human marked it
 //! ready by hand.
+//!
+//! An operator may deliberately hold a draft: `rhapsody:hold` on the PR suppresses pokes and
+//! escalation, independently of the whole-ticket `rhapsody:human` hold. The watcher makes that
+//! decision in `plan_draft_poke`; the wording below also defers to an explicit instruction to wait.
 //!
 //! The obvious fix — have the daemon un-draft it — is the one this module must not take.
 //! **Un-drafting is the author's declaration that the work is ready for review.** Having the daemon
@@ -208,6 +212,7 @@ pub fn poke_comment(plan: &DraftPokePlan) -> String {
          for you: un-drafting is the author's own declaration that the work is ready, and auto-merge \
          refuses a draft, so nothing progresses while it stays one. This is poke {n} of at most \
          {MAX_DRAFT_POKES}.\n\
+         If the ticket or an operator says to keep this a draft, leave it a draft and say so in your handoff.\n\
          \n\
          The daemon does not poke forever: if the draft stands, it stops poking and asks a human \
          instead.\n"
@@ -392,6 +397,7 @@ mod tests {
         );
         assert!(body.contains("draft"), "{body}");
         assert!(body.contains("mark it ready"), "{body}");
+        assert!(body.contains("If the ticket or an operator says to keep this a draft, leave it a draft and say so in your handoff."), "{body}");
         // The count the poke reports, pinned as a PHRASE: a bare digit would be satisfied by the
         // pull request number (537 contains a 3), so it could not see the sentence being deleted.
         assert!(

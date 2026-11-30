@@ -1711,6 +1711,22 @@ impl Orchestrator {
         // dispatch loop to reassign under STUDIO-988's deferred-retirement protocol.
         for obs in observed {
             if matches!(&obs.lookup, PrLookup::Found(snap) if snap.status == PrStatus::Open) {
+                if let PrLookup::Found(snap) = &obs.lookup {
+                    let key = churn_key(&obs.pr);
+                    if snap.held {
+                        let previous = self.review_pr_holds.insert(key, snap.head_sha.clone());
+                        if previous.as_deref() != Some(&snap.head_sha) {
+                            if snap.draft_observed() {
+                                tracing::info!(pr = %obs.pr, head = %snap.head_sha,
+                                    "draft-poke: held by rhapsody:hold; not poking");
+                            }
+                            tracing::info!(pr = %obs.pr, head = %snap.head_sha,
+                                "auto-merge: held by rhapsody:hold; not merging");
+                        }
+                    } else {
+                        self.review_pr_holds.remove(&key);
+                    }
+                }
                 self.ensure_code_review(&obs.pr, &mut rows);
             }
         }
@@ -1729,6 +1745,7 @@ impl Orchestrator {
                 let (eligible, reviewing) = if let PrLookup::Found(snap) = &obs.lookup
                     && snap.status == PrStatus::Open
                     && !snap.draft_blocks_merge()
+                    && !snap.held
                     && snap.merge_state != MERGE_STATE_DIRTY
                     && unlocked
                     && !self.ci_routed.get(&obs.pr).is_some_and(|c| {
@@ -2001,6 +2018,13 @@ impl Orchestrator {
         now: chrono::DateTime<chrono::Utc>,
         report: &mut ReviewSweepReport,
     ) {
+        if snap.held {
+            self.draft_pokes.remove(&churn_key(pr));
+            if let Err(error) = self.store().retire_lead_draft_exhaustion(&pr.to_string()) {
+                tracing::warn!(%error, %pr, "held draft lead work could not be retired");
+            }
+            return;
+        }
         if snap.draft_published() {
             // GitHub positively said it is NOT a draft — it was published. Forget the count so a
             // re-draft starts afresh and the map does not grow for the daemon's whole life.
@@ -3023,6 +3047,7 @@ impl Orchestrator {
         // afresh, and an entry for a gone one would be a map that only ever grows.
         self.draft_pokes.remove(&churn_key(pr));
         self.review_observed_drafts.remove(pr);
+        self.review_pr_holds.remove(&churn_key(pr));
         // And the author-deferral record (STUDIO-1025), for the same reason: a pull request that
         // left the watch set owes no round for anyone to arm, and an entry keyed by coordinate would
         // outlive the pull request it names.
@@ -4551,6 +4576,9 @@ impl Orchestrator {
     ) {
         if !self.review_auto_merge_for_repo(&pr.owner, &pr.repo) {
             return; // opt-in, and off by default (the D5 invariant)
+        }
+        if self.review_pr_holds.contains_key(&churn_key(pr)) {
+            return; // the fresh off-loop merge read independently enforces this lock too
         }
         if let Err(reason) = self.landing_merge_gate(pr) {
             if self.landing_refusals.insert((pr.clone(), head.into())) {
@@ -6495,6 +6523,7 @@ mod tests {
                 status: PrStatus::Open,
                 merged_at: None,
                 head_repo: format!("{OWNER}/{REPO}"),
+                held: false,
                 merge_state: String::new(),
             }),
             unchanged_from: Vec::new(),
@@ -6532,6 +6561,7 @@ mod tests {
                 .ok()
                 .map(|t| t.with_timezone(&chrono::Utc)),
             head_repo: format!("{OWNER}/{REPO}"),
+            held: false,
             merge_state: String::new(),
         })
     }
@@ -6544,6 +6574,7 @@ mod tests {
             status: PrStatus::Closed,
             merged_at: None,
             head_repo: format!("{OWNER}/{REPO}"),
+            held: false,
             merge_state: String::new(),
         })
     }
@@ -8036,6 +8067,7 @@ mod tests {
                 status: PrStatus::Open,
                 merged_at: None,
                 head_repo: format!("{OWNER}/{REPO}"),
+                held: false,
                 // An UNSETTLED read (STUDIO-961): it decides no conflict and forgets none, which
                 // is what these draft fixtures want from a field they do not exercise.
                 merge_state: String::new(),
@@ -8054,6 +8086,7 @@ mod tests {
                 status: PrStatus::Open,
                 merged_at: None,
                 head_repo: format!("{OWNER}/{REPO}"),
+                held: false,
                 // An UNSETTLED read (STUDIO-961): it decides no conflict and forgets none, which
                 // is what these draft fixtures want from a field they do not exercise.
                 merge_state: String::new(),
@@ -8197,6 +8230,88 @@ mod tests {
         assert_eq!(
             poked_heads(&o.handle_review_sweep(&[draft_at(12, HEAD_A)])),
             vec![HEAD_A.to_string()]
+        );
+    }
+
+    #[test]
+    fn a_pr_hold_suppresses_draft_pokes_and_escalation_until_released() {
+        for lead in [false, true] {
+            let mut teams = ticketless(&["alice", "bob"]);
+            teams.manager.lead.enabled = lead;
+            let (mut o, _) = orch(teams);
+            introduce(&o, row(12, "bob"));
+            let base = draft_clock();
+            assert_eq!(
+                poked_heads(&sweep_at(&mut o, base, &[draft_at(12, HEAD_A)])),
+                vec![HEAD_A]
+            );
+            for tick in 1..=5 {
+                let mut observation = draft_at(12, if tick <= 2 { HEAD_A } else { HEAD_B });
+                if let PrLookup::Found(snap) = &mut observation.lookup {
+                    snap.held = true;
+                }
+                let report = sweep_at(&mut o, base + chrono::Duration::hours(tick), &[observation]);
+                assert!(report.nudges.is_empty(), "{report:?}");
+                assert!(o.store().load_lead_items().expect("items").is_empty());
+                assert!(poke_state(&o, 12).is_none());
+                let jobs = o.review_console_list().expect("watch rows");
+                assert_eq!(jobs.reviews.len(), 1);
+                assert!(
+                    jobs.reviews
+                        .iter()
+                        .all(|r| r.held.as_deref() == Some("rhapsody:hold"))
+                );
+            }
+            let released = sweep_at(
+                &mut o,
+                base + chrono::Duration::days(1),
+                &[draft_at(12, HEAD_A)],
+            );
+            assert!(
+                matches!(released.nudges.as_slice(), [crate::draftpoke::DraftNudge::Poke(p)] if p.pokes == 0)
+            );
+            assert!(
+                o.review_console_list()
+                    .expect("watch rows")
+                    .reviews
+                    .iter()
+                    .all(|r| r.held.is_none())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pr_held_draft_logs_once_per_head_and_never_spends_a_poke() {
+        let _serial = crate::testsupport::TRACING_TEST_LOCK.lock().await;
+        let (events, subscriber) = crate::testsupport::recording_subscriber();
+        let guard = tracing::subscriber::set_default(subscriber);
+        for pass in 0..2 {
+            let (mut o, _) = orch(ticketless(&["alice", "bob"]));
+            introduce(&o, row(12, "bob"));
+            for head in [HEAD_A, HEAD_A, HEAD_B, HEAD_B] {
+                let mut observation = draft_at(12, head);
+                if let PrLookup::Found(snap) = &mut observation.lookup {
+                    snap.held = true;
+                }
+                let report = o.handle_review_sweep(&[observation]);
+                assert!(report.nudges.is_empty());
+                assert!(poke_state(&o, 12).is_none());
+            }
+            if pass == 0 {
+                tracing::callsite::rebuild_interest_cache();
+                events.lock().expect("events").clear();
+            }
+        }
+        drop(guard);
+        assert_eq!(
+            events
+                .lock()
+                .expect("events")
+                .iter()
+                .filter(|e| e.level == "INFO"
+                    && e.message == "draft-poke: held by rhapsody:hold; not poking")
+                .count(),
+            2
         );
     }
 
@@ -8727,6 +8842,7 @@ mod tests {
             status: PrStatus::Merged,
             merged_at: None,
             head_repo: format!("{OWNER}/{REPO}"),
+            held: false,
             merge_state: String::new(),
         });
         let closed = PrLookup::Found(PrSnapshot {
@@ -8735,6 +8851,7 @@ mod tests {
             status: PrStatus::Closed,
             merged_at: None,
             head_repo: format!("{OWNER}/{REPO}"),
+            held: false,
             merge_state: String::new(),
         });
         for (n, lookup) in [
@@ -10616,6 +10733,7 @@ mod tests {
                 status: PrStatus::Open,
                 merged_at: None,
                 head_repo: format!("{OWNER}/{REPO}"),
+                held: false,
                 merge_state: merge_state.to_string(),
             }),
             // STUDIO-960's unchanged-head comparison is not what these fixtures exercise: an empty
@@ -17253,6 +17371,7 @@ mod tests {
                 status: PrStatus::Open,
                 merged_at: None,
                 head_repo: format!("{OWNER}/{REPO}"),
+                held: false,
                 // Not what this source is for: an empty read is UNSETTLED, so it decides nothing
                 // about a conflict and clears nothing (STUDIO-961).
                 merge_state: String::new(),
@@ -17277,6 +17396,7 @@ mod tests {
                 status: PrStatus::Open,
                 merged_at: None,
                 head_repo: format!("{OWNER}/{REPO}"),
+                held: false,
                 merge_state: String::new(),
             }))
         }
@@ -17365,6 +17485,7 @@ mod tests {
                 status: PrStatus::Open,
                 merged_at: None,
                 head_repo: format!("{OWNER}/{REPO}"),
+                held: false,
                 merge_state: String::new(),
             }))
         }
@@ -17399,6 +17520,7 @@ mod tests {
                 status: PrStatus::Open,
                 merged_at: None,
                 head_repo: format!("{OWNER}/{REPO}"),
+                held: false,
                 merge_state: String::new(),
             }),
             unchanged_from: Vec::new(),
@@ -17861,6 +17983,7 @@ mod tests {
                 status: PrStatus::Open,
                 merged_at: None,
                 head_repo: format!("{OWNER}/{REPO}"),
+                held: false,
                 merge_state: String::new(),
             }))
         }
@@ -17887,6 +18010,7 @@ mod tests {
                 status: PrStatus::Open,
                 merged_at: None,
                 head_repo: format!("{OWNER}/{REPO}"),
+                held: false,
                 merge_state: String::new(),
             }))
         }
@@ -18155,6 +18279,7 @@ mod tests {
                 status: PrStatus::Open,
                 merged_at: None,
                 head_repo: format!("{OWNER}/{REPO}"),
+                held: false,
                 merge_state: String::new(),
             }))
         }

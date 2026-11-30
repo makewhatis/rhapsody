@@ -313,6 +313,15 @@ Rhapsody is a byte-for-byte parity port of Go Symphony v0.4.0 EXCEPT where this 
 otherwise. Each entry is a deliberate, reviewed decision; nothing else may drift from the frozen
 reference (the parity goldens stay byte-strict).
 
+### Per-PR operator holds (STUDIO-2397)
+
+A PR carrying `rhapsody:hold` is refused by ticketless auto-merge, even when non-draft, and a held
+draft is neither poked nor escalated as an unanswered draft. The watcher logs the hold once per head
+and the existing Reviews API adds `held: "rhapsody:hold"` only to held watch rows. Releasing the
+label restarts the draft-poke budget at zero. Poke comments remind authors to honour ticket or
+operator instructions to keep a draft. This extends the Rhapsody-only review subsystem; whole-ticket
+`rhapsody:human` holds and Go-owned API shapes, schemas and parity fixtures are unchanged.
+
 ### Dedicated agent cluster credentials (STUDIO-2396)
 
 The Go reference has no `agent.kubeconfig`. This opt-in setting replaces agent cluster credentials,

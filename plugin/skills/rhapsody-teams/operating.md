@@ -64,10 +64,10 @@ other dispatch gates still apply on the next poll.
 - Cross-check `GET /api/v1/teams/room` and, under `review.mode: ticketless`, the
   `rhapsody_review_watch` row's `status`.
 
-## Two independent merge locks on a pull request
+## Independent merge locks on a pull request
 
-A pull request that is green, approved and open may still not merge, and there are **two independent
-reasons**, either of which alone is enough:
+A pull request that is green, approved and open may still not merge, and there are **three independent
+reasons**, any of which alone is enough:
 
 - **It is a draft.** Auto-merge refuses a draft outright, however green and however approved —
   `runautomerge` declines it, and nothing in the pipeline ever marks one ready. The daemon instead
@@ -86,14 +86,20 @@ reasons**, either of which alone is enough:
 
   The lock bites only when the pull request traces back to an **origin ticket** — one the daemon's own
   join resolves from `introduced_by` (a `handoff:` or `adopt:` row) — and that ticket was among the
-  labels the last selection pass read. A pull request with no origin ticket has only the draft lock.
+  labels the last selection pass read. A pull request with no origin ticket still has the draft and
+  per-PR hold locks.
 
-That is why gating a high-blast-radius pull request takes **both** settings, each covering a gap the
-other does not. The **draft** is the lock GitHub itself enforces and the one that outlives the label:
-it withholds the pull request from auto-merge and stays in place until the author un-drafts it. The
-**label** is the one that additionally stops **every dispatch** the pull request could trigger, the
-draft-poke summons included — a poked author's run is refused by the reopen ladder while the label is
-present — so setting only the draft leaves the summons able to re-engage an agent.
+- **The PR carries `rhapsody:hold`.** This is the **per-PR hold**: auto-merge refuses it even when
+  it is ready for review. A held draft is never draft-poked or escalated as an author who will not
+  publish. The watcher logs `draft-poke: held by rhapsody:hold; not poking` once per held head,
+  and `GET /api/v1/reviews` shows `held: "rhapsody:hold"` on its watch rows. Remove the label to
+  release it; draft pokes restart at zero with a full grace window.
+
+Use a draft plus `rhapsody:hold` to hold **one PR**, leaving other work on its ticket dispatchable.
+Use `rhapsody:human` on the origin ticket for a **whole-ticket hold** that also refuses every agent
+dispatch. The draft is additionally enforced by GitHub and stays in place until the author marks it
+ready. A draft alone can still summon its author; the poke reminds the author to honour a ticket or
+operator instruction to keep it a draft.
 
 ⚠️ **Resuming a held ticket lifts the hold but does not reset the breaker.** The job page's "Human
 step done → resume" removes `rhapsody:human`, records the operator's note and requeues the ticket,

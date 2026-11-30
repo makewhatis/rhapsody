@@ -461,6 +461,7 @@ fn parse_rest_pr(
 
     Ok(PrLookup::Found(PrSnapshot {
         head_sha,
+        held: crate::ghsummons::pr_hold_label(&pr),
         status,
         is_draft,
         merged_at,
@@ -781,6 +782,23 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_pr_hold_is_cached_and_removing_it_at_the_same_head_is_observed() {
+        let mut held: serde_json::Value =
+            serde_json::from_slice(&body("sha1", "open", false)).unwrap();
+        held["labels"] = serde_json::json!([{"name": "Rhapsody:Hold"}]);
+        let (src, _) = source(vec![
+            answer(200, Some("held"), serde_json::to_vec(&held).unwrap()),
+            answer(304, None, Vec::new()),
+            answer(200, Some("released"), body("sha1", "open", false)),
+        ]);
+        for expected in [true, true, false] {
+            let lookup = src.pr_state("o", "r", 1, &HeadAllowlist::none()).await;
+            assert_eq!(found(&lookup).held, expected);
+            assert_eq!(found(&lookup).head_sha, "sha1");
+        }
+    }
+
     /// A 200 records the ETag; the NEXT lookup sends it and a 304 serves the recorded answer.
     /// Mutation check: map 304 to an `Err` and the second assert fails; map it to `Gone` and the
     /// `matches!` fails.
@@ -804,6 +822,7 @@ mod tests {
                 is_draft: Some(false),
                 merged_at: None,
                 head_repo: "o/r".to_string(),
+                held: false,
                 merge_state: "CLEAN".to_string(),
             }),
             "a 304 must serve the recorded state, and never Gone"
@@ -1048,6 +1067,7 @@ mod tests {
                 is_draft: None,
                 merged_at: None,
                 head_repo: "o/r".to_string(),
+                held: false,
                 merge_state: String::new(),
             }),
             calls: Arc::clone(&fallback_calls),
@@ -1086,6 +1106,7 @@ mod tests {
                 is_draft: None,
                 merged_at: None,
                 head_repo: "o/r".to_string(),
+                held: false,
                 merge_state: String::new(),
             }),
             calls: Arc::clone(&fallback_calls),
@@ -1138,6 +1159,7 @@ mod tests {
                 is_draft: None,
                 merged_at: None,
                 head_repo: "o/r".to_string(),
+                held: false,
                 merge_state: String::new(),
             }),
             calls: Arc::clone(&calls),

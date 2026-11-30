@@ -2421,6 +2421,8 @@ pub struct PrSnapshot {
     /// The head repository as `owner/repo` — the value the trust guard below accepted, kept so a
     /// caller can name it in a log without asking GitHub a second time.
     pub head_repo: String,
+    /// Whether this PR carries the per-PR operator hold label `rhapsody:hold`.
+    pub held: bool,
     /// `mergeStateStatus` — GitHub's own verdict on whether the pull request can be merged, upper-
     /// cased, or EMPTY when GitHub states none (STUDIO-961).
     ///
@@ -2461,6 +2463,20 @@ impl PrSnapshot {
     pub fn draft_published(&self) -> bool {
         self.is_draft == Some(false)
     }
+}
+
+/// Both GitHub PR payloads expose labels as objects with a `name`.
+pub(crate) fn pr_hold_label(pr: &serde_json::Value) -> bool {
+    pr.get("labels")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|labels| {
+            labels.iter().any(|label| {
+                label
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|name| name.eq_ignore_ascii_case("rhapsody:hold"))
+            })
+        })
 }
 
 /// The outcome of a [`PrStateSource`] query, which is three-valued for a reason each case earns.
@@ -2838,7 +2854,7 @@ impl PrStateSource for GH {
             "--repo",
             slug.as_str(),
             "--json",
-            "headRefOid,state,isDraft,mergedAt,headRepository,headRepositoryOwner,mergeStateStatus",
+            "headRefOid,state,isDraft,mergedAt,headRepository,headRepositoryOwner,mergeStateStatus,labels",
         ];
         let body = match self.run_off_task(args.map(String::from).into()).await {
             Ok(b) => b,
@@ -2933,6 +2949,7 @@ impl PrStateSource for GH {
             .to_ascii_uppercase();
         Ok(PrLookup::Found(PrSnapshot {
             head_sha,
+            held: pr_hold_label(&pr),
             status,
             is_draft,
             merged_at,
@@ -4127,6 +4144,7 @@ mod tests {
                 status: PrStatus::Open,
                 merged_at: None,
                 head_repo: "o/r".to_string(),
+                held: false,
                 merge_state: String::new(),
             })
         );
@@ -4134,7 +4152,7 @@ mod tests {
             seen.lock().unwrap_or_else(|e| e.into_inner()).clone(),
             vec![
                 "pr view 86 --repo o/r --json \
-                 headRefOid,state,isDraft,mergedAt,headRepository,headRepositoryOwner,mergeStateStatus"
+                 headRefOid,state,isDraft,mergedAt,headRepository,headRepositoryOwner,mergeStateStatus,labels"
                     .to_string()
             ],
         );
@@ -4171,6 +4189,28 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn pr_state_reads_the_pr_hold_label() {
+        for (labels, expected) in [
+            (serde_json::json!([]), false),
+            (serde_json::json!([{"name":"rhapsody:human"}]), false),
+            (serde_json::json!([{"name":"Rhapsody:Hold"}]), true),
+        ] {
+            let mut payload: serde_json::Value = serde_json::from_str(PR_VIEW_OPEN).unwrap();
+            payload["labels"] = labels;
+            let body = payload.to_string();
+            let src = GH::new("", Some(Box::new(move |_| Ok(body.as_bytes().to_vec()))));
+            let PrLookup::Found(snap) = src
+                .pr_state("o", "r", 86, &HeadAllowlist::none())
+                .await
+                .unwrap()
+            else {
+                panic!("expected a trusted PR");
+            };
+            assert_eq!(snap.held, expected);
+        }
+    }
+
     /// Merged and closed are DIFFERENT terminal states and the watcher records them differently, so
     /// the one field that distinguishes them (`state`, which `gh` answers as the GraphQL enum) is
     /// read rather than inferred from `mergedAt` being present.
@@ -4195,6 +4235,7 @@ mod tests {
                 status: PrStatus::Merged,
                 merged_at: Some(utc(2026, 9, 2, 4, 37, 59)),
                 head_repo: "o/r".to_string(),
+                held: false,
                 merge_state: String::new(),
             })
         );
@@ -4219,6 +4260,7 @@ mod tests {
                 status: PrStatus::Closed,
                 merged_at: None,
                 head_repo: "o/r".to_string(),
+                held: false,
                 merge_state: String::new(),
             }),
             "a closed-unmerged PR must not be reported as merged"
@@ -4524,6 +4566,7 @@ mod tests {
                 status: PrStatus::Merged,
                 merged_at: None,
                 head_repo: "o/r".to_string(),
+                held: false,
                 merge_state: String::new(),
             })
         );

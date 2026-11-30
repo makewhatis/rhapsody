@@ -1970,6 +1970,7 @@ mod tests {
                 status: crate::ghsummons::PrStatus::Open,
                 head_sha: HEAD_A.into(),
                 head_repo: "makewhatis/rhapsody".into(),
+                held: false,
                 is_draft: Some(false),
                 merged_at: None,
                 merge_state: String::new(),
