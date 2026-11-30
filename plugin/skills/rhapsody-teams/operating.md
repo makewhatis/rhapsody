@@ -249,6 +249,25 @@ daemon nobody drains behaves exactly as before.
 - **`quorum.enabled: true` and `review.mode: ticketless` are mutually exclusive**, and
   validation hard-rejects the pair rather than guessing which one you meant.
 
+## Agent cluster access
+
+Set `agent.kubeconfig: ~/.rhapsody/agent-kubeconfig` in WORKFLOW.md to give all Claude/OpenCode
+run kinds the dedicated ServiceAccount credentials. The operator provisions that file separately,
+with contexts `home-agent` and `studio-prod-agent`: read pods, logs, events and deployments on both
+clusters; write only in `agent-scratch` on home. Cluster RBAC enforces those rights.
+
+Every turn replaces inherited `KUBECONFIG` and removes `DIGITALOCEAN_ACCESS_TOKEN`,
+`DIGITALOCEAN_TOKEN` and `DO_TOKEN`. Harness rules deny file reads and explicit shell access to the
+operator's kube, doctl, gcloud and SSH credential directories. Use the recommended file outside
+`~/.kube`: file tools can exempt the agent file there, but shell patterns cannot express a reliable
+single-file exception. These are harness guardrails, not an OS sandbox against indirect file reads.
+The existing manager tool restrictions still apply.
+
+Check activation with `rhapsodyd teams show <identity|profile>`, the turn-start log's kubeconfig
+field, or `/api/v1/state`'s optional `agent_kubeconfig` object. Harness-reported permission denials
+are warnings in the daemon log. Empty/unset keeps the previous environment and permissions;
+hot reload affects new sessions. See the root README's **Agent cluster credentials** section.
+
 ## 1Password service accounts
 
 A run that needs a credential shells out to the 1Password CLI (`op read`, `op run`). The daemon

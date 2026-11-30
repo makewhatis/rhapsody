@@ -22,6 +22,8 @@ use crate::AgentError;
 /// all).
 #[derive(Clone, Default)]
 pub struct Config {
+    /// Dedicated agent cluster credentials; empty leaves the environment/permissions unchanged.
+    pub kubeconfig: String,
     /// default `"claude"`; shell-split into name+args by [`split_command`]
     pub command: String,
     pub model: String,

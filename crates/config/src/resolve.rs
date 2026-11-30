@@ -88,6 +88,14 @@ pub fn resolve(mut config: Config, workflow_dir: &str) -> Result<Resolved, Confi
     }
     config.logging.dir = clean(&abs(&log_dir)?);
 
+    // agent.kubeconfig is one path, never a kubeconfig list. No file access at resolution time.
+    if !config.agent.kubeconfig.is_empty() {
+        let mut path = expand_tilde(&config.agent.kubeconfig);
+        if !is_abs(&path) {
+            path = join(workflow_dir, &path);
+        }
+        config.agent.kubeconfig = clean(&abs(&path)?);
+    }
     // scratch.root: $VAR + ~ + relative-to-workflow-dir + absolute. Default ~/.rhapsody/scratch,
     // the daemon-owned root per-run scratch directories live under (STUDIO-1993). Rhapsody-only.
     let mut scratch_root = resolve_var(&config.scratch.root);
@@ -429,6 +437,32 @@ mod tests {
         c.scratch.root = "rel-scratch".to_string();
         let r = resolve(c, "/home/user/project").expect("resolve");
         assert_eq!(r.scratch.root, "/home/user/project/rel-scratch");
+    }
+
+    #[test]
+    fn agent_kubeconfig_resolves_a_single_optional_path_without_reading_it() {
+        assert!(
+            resolve(decode_blank(), "/tmp/wf")
+                .unwrap()
+                .agent
+                .kubeconfig
+                .is_empty()
+        );
+        for (path, expected) in [
+            ("agent-config", "/tmp/wf/agent-config".to_string()),
+            (
+                "~/agent-config",
+                join(&std::env::var("HOME").unwrap(), "agent-config"),
+            ),
+            (
+                "/nonexistent/agent-config",
+                "/nonexistent/agent-config".to_string(),
+            ),
+        ] {
+            let mut c = decode_blank();
+            c.agent.kubeconfig = path.into();
+            assert_eq!(resolve(c, "/tmp/wf").unwrap().agent.kubeconfig, expected);
+        }
     }
 
     // Mirrors Go `TestResolveSetsWorkflowDir`.

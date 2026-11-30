@@ -624,6 +624,7 @@ impl Session for ClaudeSession {
             turn = turn_n,
             attempt = attempt.unwrap_or(-1),
             resume = !self.thread_id().is_empty(),
+            kubeconfig = (!self.cfg.kubeconfig.is_empty()).then_some(self.cfg.kubeconfig.as_str()),
             "agent turn start"
         );
 
@@ -633,6 +634,17 @@ impl Session for ClaudeSession {
         let resume = self.thread_id();
         let mut args = self.cmd_args.clone();
         args.extend(build_args(&self.turn_cfg(), &resume));
+        if !self.cfg.kubeconfig.is_empty() {
+            let home = match crate::cluster::credential_home() {
+                Ok(home) => home,
+                Err(e) => return (failed(Usage::default()), Some(e)),
+            };
+            let mut settings = crate::cluster::claude_settings(&self.cfg.kubeconfig, &home);
+            if self.cfg.ultracode {
+                settings["ultracode"] = serde_json::json!(true);
+            }
+            args.extend(["--settings".into(), settings.to_string()]);
+        }
 
         let mut cmd = Command::new(&self.cmd_name);
         cmd.args(&args);
@@ -704,6 +716,7 @@ impl Session for ClaudeSession {
         {
             auth.apply(&mut env);
         }
+        crate::cluster::apply_env(&mut env, &self.cfg.kubeconfig);
         for kv in &env {
             if let Some((k, v)) = kv.split_once('=') {
                 cmd.env(k, v);
@@ -836,6 +849,7 @@ impl Session for ClaudeSession {
                                 resume_refusal_only = resume_refusal_only
                                     && !terminal_seen
                                     && missing_resume_result(&line, &resume);
+                                crate::cluster::log_refusal(&self.cfg.kubeconfig, &line);
                                 let c = classify(&line);
                                 if c.heartbeat {
                                     let callback = self.activity_callback.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -1792,6 +1806,57 @@ printf '%s\n' '{"type":"result","subtype":"success","session_id":"complete-sessi
             "continuation turn must resume sess-xyz: {:?}",
             lines[1]
         );
+    }
+
+    #[tokio::test]
+    async fn cluster_credentials_reach_the_spawned_child_on_every_turn() {
+        let _env = ENV_GUARD.write().await;
+        let _sentinels = crate::cluster::TestEnv::install();
+        let root = TempDir::new();
+        let ws = make_ws(&root, "cluster");
+        let (_s, script) = write_fake_claude(
+            "#!/usr/bin/env bash\nhead -n 1 >/dev/null\nenv > env.log\nprintf '%s\\n' \"$@\" > args.log\necho '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s\",\"apiKeySource\":\"none\"}'\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"s\"}'\n",
+        );
+        let r = Runner::new(Config {
+            command: format!("bash {script}"),
+            workspace_root: root.path(),
+            kubeconfig: "/fake/agent-kubeconfig".into(),
+            ..Default::default()
+        });
+        let session = r
+            .start_session(&ws, issue("cluster", "CLUSTER-1"), None)
+            .await
+            .unwrap();
+        let manager = r
+            .start_manager_session(
+                crate::manager::ManagerSessionStart {
+                    cwd: ws.clone(),
+                    config_dir: root.path(),
+                    model: String::new(),
+                    effort: String::new(),
+                    run_timeout_ms: 5000,
+                    model_credential: None,
+                },
+                issue("manager", "MANAGER-1"),
+                None,
+            )
+            .unwrap();
+        for session in [session, manager] {
+            for _ in 0..2 {
+                let (_, err) = session.run_turn("p", None, None, &|_| {}).await;
+                assert!(err.is_none(), "{err:?}");
+                let env = std::fs::read_to_string(format!("{ws}/env.log")).unwrap();
+                assert!(
+                    env.lines()
+                        .any(|l| l == "KUBECONFIG=/fake/agent-kubeconfig")
+                );
+                assert!(!env.contains("operator-sentinel"));
+                let args = std::fs::read_to_string(format!("{ws}/args.log")).unwrap();
+                assert!(args.contains("Read("));
+                assert!(args.contains("Bash("));
+                assert!(args.contains(".ssh"));
+            }
+        }
     }
 
     // Mirrors Go `claude.TestRunTurnFailureResultReturnsError`.

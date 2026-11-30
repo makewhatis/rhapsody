@@ -27,6 +27,8 @@ use std::time::Duration;
 /// Linear credential must never reach the rotating file logs.
 #[derive(Clone, Default)]
 pub struct Config {
+    /// Dedicated agent cluster credentials; empty leaves the environment/permissions unchanged.
+    pub kubeconfig: String,
     /// default `"opencode"`; shell-split into name+args by [`crate::claude::split_command`].
     ///
     /// ⚠️ An operator should set this to an ABSOLUTE path. On the spike machine
