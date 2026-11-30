@@ -509,7 +509,7 @@ async fn attempt_auto_merge(plan: &AutoMergePlan, deps: &AutoMergeDeps) -> AutoM
     // `draft_blocks_merge`, not a bare bool (STUDIO-962): the gate refuses unless GitHub POSITIVELY
     // said the pull request is not a draft, and the reader carries that default itself so the draft
     // poke can take the opposite one from the same unstated answer.
-    if snap.draft_blocks_merge() {
+    if snap.draft_blocks_merge() || snap.held {
         {
             let mut queue = deps.ledger.1.lock().unwrap_or_else(PoisonError::into_inner);
             queue.line.remove(&plan.pr);
@@ -518,7 +518,15 @@ async fn attempt_auto_merge(plan: &AutoMergePlan, deps: &AutoMergeDeps) -> AutoM
                 .handoffs
                 .retain(|(from, to, _)| from != &plan.pr && to != &plan.pr);
         }
-        return refuse(plan, deps, DECLINE_DRAFT);
+        return refuse(
+            plan,
+            deps,
+            if snap.held {
+                "held by rhapsody:hold"
+            } else {
+                DECLINE_DRAFT
+            },
+        );
     }
 
     let strict = match deps.policy.requires_up_to_date(owner, repo, number).await {
@@ -2384,6 +2392,7 @@ mod tests {
             is_draft: Some(is_draft),
             merged_at: None,
             head_repo: "makewhatis/tally".to_string(),
+            held: false,
             merge_state: String::new(),
         })
     }
@@ -2782,6 +2791,34 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_pr_hold_refuses_even_a_published_green_approved_pr() {
+        let merger = Arc::new(FakeMerger::default());
+        let mut lookup = snapshot(HEAD, PrStatus::Open, false);
+        if let PrLookup::Found(snap) = &mut lookup {
+            snap.held = true;
+        }
+        let prs = Arc::new(FakePrs(Mutex::new(Some(lookup))));
+        let d = deps(
+            Arc::clone(&prs),
+            MERGE_STATE_CLEAN,
+            all_green(),
+            Arc::clone(&merger),
+        );
+        for expected in [
+            AutoMergeOutcome::Declined("held by rhapsody:hold"),
+            AutoMergeOutcome::Held("held by rhapsody:hold"),
+        ] {
+            assert_eq!(perform_auto_merge(&plan(), &d).await, expected);
+        }
+        assert!(merger.calls.lock().expect("calls").is_empty());
+        prs.set(snapshot(HEAD, PrStatus::Open, false));
+        assert!(matches!(
+            perform_auto_merge(&plan(), &d).await,
+            AutoMergeOutcome::Merged(_)
+        ));
+    }
+
     /// A failing or still-running check blocks, whatever GitHub says about mergeability — the slow
     /// `desktop` job included, which is exactly the one a merge is tempted to race.
     #[tokio::test]
@@ -3084,6 +3121,7 @@ mod tests {
                     is_draft: None,
                     merged_at: None,
                     head_repo: "makewhatis/tally".to_string(),
+                    held: false,
                     // Not read on this path: `perform_auto_merge` asks its own
                     // `MergeStateSource` for mergeability (STUDIO-961).
                     merge_state: String::new(),

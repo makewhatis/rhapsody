@@ -379,7 +379,11 @@ impl Orchestrator {
                     && crate::reviewdone::origin_ticket(&row.introduced_by)
                         .is_some_and(|ticket| held.contains(&ticket.to_ascii_lowercase()))
             });
-            if held_origin {
+            if held_origin
+                || self
+                    .review_pr_holds
+                    .contains_key(&item.subject.to_ascii_lowercase())
+            {
                 self.draft_pokes.remove(&item.subject.to_ascii_lowercase());
                 self.store().retire_lead_draft_exhaustion(&item.subject)?;
                 return Ok(false);
@@ -1478,6 +1482,7 @@ mod tests {
                     status: PrStatus::Open,
                     merged_at: None,
                     head_repo: "makewhatis/rhapsody".into(),
+                    held: false,
                     merge_state: String::new(),
                 }),
                 unchanged_from: Vec::new(),

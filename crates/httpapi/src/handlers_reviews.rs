@@ -305,6 +305,7 @@ mod tests {
             manager: None,
             infrastructure: None,
             landing: None,
+            held: None,
         }
     }
 

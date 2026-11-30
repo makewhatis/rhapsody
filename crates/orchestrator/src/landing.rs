@@ -3483,6 +3483,7 @@ pub(crate) mod tests {
                 is_draft: Some(false),
                 merged_at: None,
                 head_repo: "o/r".into(),
+                held: false,
                 merge_state: String::new(),
             }),
             unchanged_from: Vec::new(),
@@ -3988,6 +3989,7 @@ pub(crate) mod tests {
                 },
                 is_draft: Some(false),
                 head_repo: "o/r".into(),
+                held: false,
                 merge_state: "CLEAN".into(),
                 merged_at: None,
             }

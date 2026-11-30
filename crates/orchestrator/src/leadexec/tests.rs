@@ -457,6 +457,7 @@ async fn replay_blocked_author_same_head_findings_parks_and_resumes_once() {
             status: crate::ghsummons::PrStatus::Open,
             head_sha: head.into(),
             head_repo: "o/r".into(),
+            held: false,
             is_draft: Some(false),
             merged_at: None,
             merge_state: String::new(),

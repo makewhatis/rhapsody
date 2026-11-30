@@ -88,6 +88,9 @@ pub struct ReviewJobRow {
     /// This PR's place and progress in its repository's strict up-to-date landing line.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub landing: Option<crate::runautomerge::LandingPosition>,
+    /// Per-PR operator hold from the latest GitHub observation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<String>,
 }
 
 /// One finding revision a decision dismissed, as the console renders it.
@@ -153,6 +156,7 @@ impl From<ReviewWatchRow> for ReviewJobRow {
             manager: None,
             infrastructure: None,
             landing: None,
+            held: None,
         }
     }
 }
@@ -260,6 +264,9 @@ impl Orchestrator {
                     })
                 });
                 let key = format!("{}/{}#{}", job.owner, job.repo, job.number).to_ascii_lowercase();
+                if job.open && self.review_pr_holds.contains_key(&key) {
+                    job.held = Some("rhapsody:hold".into());
+                }
                 job.manager = states
                     .entry(key.clone())
                     .or_insert_with(|| self.manager_console_state(&key))

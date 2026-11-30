@@ -807,6 +807,8 @@ pub struct Orchestrator {
     /// Open drafts from the watcher's latest observations, for the local-only held-PR report.
     /// Independent of poke state: a human-held draft must never spend that budget.
     pub(crate) review_observed_drafts: HashSet<crate::prstate::PrCoord>,
+    /// Latest observed PR-level holds, keyed like draft_pokes; value dedupes the held-head log.
+    pub(crate) review_pr_holds: HashMap<String, String>,
     /// The round each watched pull request was DEFERRED behind a live author run (STUDIO-1025),
     /// keyed by coordinate, holding the run's identifier and the head the branch stood at when the
     /// deferral was recorded. Written and read only by the watcher's loop-side handler, and dropped
@@ -1398,6 +1400,7 @@ impl Orchestrator {
             conflict_routed: HashMap::new(),
             ci_routed: HashMap::new(),
             draft_pokes: HashMap::new(),
+            review_pr_holds: HashMap::new(),
             review_observed_drafts: HashSet::new(),
             review_deferred_by_author: HashMap::new(),
             review_unassignable: HashMap::new(),
