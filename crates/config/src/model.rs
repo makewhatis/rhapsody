@@ -170,6 +170,8 @@ pub struct Hooks {
 /// Agent execution knobs (Go `Agent`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Agent {
+    /// Opt-in dedicated cluster credentials; empty preserves inherited credentials.
+    pub kubeconfig: String,
     pub backend: String,
     /// The normalized provider selection (`agent.provider`): the canonical provider id of an entry
     /// in [`Config::providers`], or `""` (the default, and every install that never writes the key)
@@ -879,6 +881,7 @@ pub(crate) struct RawHooks {
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct RawAgent {
+    pub kubeconfig: String,
     pub backend: String,
     /// STUDIO-984; Rhapsody-only normalized selection. Empty ⇒ legacy/native login.
     pub provider: String,

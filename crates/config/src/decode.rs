@@ -199,6 +199,7 @@ pub fn decode(def: &Definition) -> Result<Config, ConfigError> {
     };
 
     let agent = Agent {
+        kubeconfig: r.agent.kubeconfig,
         backend: or_str(r.agent.backend, "claude"),
         // STUDIO-984: normalized provider/model selection, mapped verbatim (empty ⇒ legacy path).
         provider: r.agent.provider,

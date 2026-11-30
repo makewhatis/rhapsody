@@ -204,8 +204,9 @@ fn show(
             // Dispatch supplies only the identity header here; do not pretend a local swe
             // overlay (including its harness/model) runs merely because eligibility uses swe.
             return Ok(format!(
-                "identity:      {name}\nprofile:       (unset; swe for code-review eligibility)\n{}",
-                render_code_reviewer(code_reviewer)
+                "identity:      {name}\nprofile:       (unset; swe for code-review eligibility)\n{}{}",
+                render_code_reviewer(code_reviewer),
+                render_cluster_config(cfg)
             ));
         }
         Some(i) => i.profile.clone(),
@@ -254,7 +255,8 @@ fn show(
     };
     // The resolved inbound communication backends (STUDIO-1503) — global, and rendered whether or not
     // Teams is enabled: inbound summons is a daemon-wide surface, not a Teams feature.
-    let comms = render_comms(cfg);
+    let mut comms = render_comms(cfg);
+    comms.push_str(&render_cluster_config(cfg));
     // The per-project 1Password service-account bindings (STUDIO-1584): the bound ID only, never the
     // token value (which lives in the desktop-managed credential store and never reaches this
     // process). Empty when nothing is bound, so an ordinary `show` is byte-identical.
@@ -274,6 +276,15 @@ fn show(
         &room,
         globals,
     ))
+}
+
+fn render_cluster_config(cfg: Option<&Config>) -> String {
+    match cfg {
+        Some(cfg) if !cfg.agent.kubeconfig.is_empty() => {
+            format!("agent kubeconfig: {} (active)\n", cfg.agent.kubeconfig)
+        }
+        _ => String::new(),
+    }
 }
 
 /// The daemon-global lines `render_show` splices into the report, gathered so the renderer's
@@ -1092,6 +1103,32 @@ mod tests {
             !profiles_dir.exists(),
             "show must not create {}",
             profiles_dir.display()
+        );
+    }
+
+    #[test]
+    fn show_reports_the_active_agent_kubeconfig() {
+        let dir = TempDir::new();
+        let (env, _) = hermetic(&dir);
+        let before = run(&["show", "swe"], &env[0]).unwrap();
+        assert!(!before.contains("agent kubeconfig:"));
+        let workflow = std::fs::read_to_string(&env[0]).unwrap();
+        std::fs::write(
+            &env[0],
+            workflow.replacen(
+                "storage:",
+                "agent:\n  kubeconfig: agent-config\nstorage:",
+                1,
+            ),
+        )
+        .unwrap();
+        let out = run(&["show", "swe"], &env[0]).unwrap();
+        assert!(
+            out.contains(&format!(
+                "agent kubeconfig: {} (active)",
+                dir.child("agent-config").display()
+            )),
+            "{out}"
         );
     }
 

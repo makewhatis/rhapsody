@@ -125,6 +125,7 @@ fn raw_from_config(c: &Config) -> Raw {
     r.hooks.timeout_ms = Some(c.hooks.timeout_ms);
 
     r.agent.backend = c.agent.backend.clone();
+    r.agent.kubeconfig = c.agent.kubeconfig.clone();
     // STUDIO-984 (Rhapsody-only): emit only when set; `prune_empty` drops the empty strings so an
     // install that never writes a normalized provider/model round-trips byte-identically.
     r.agent.provider = c.agent.provider.clone();
@@ -902,6 +903,24 @@ mod tests {
             "an unset key must not be materialized"
         );
         assert_eq!(re_encode_decode(&absent).agent.max_run_tokens, 0);
+    }
+
+    #[test]
+    fn agent_kubeconfig_round_trips_only_when_set() {
+        let configured = decode_map(
+            "agent:\n  kubeconfig: ~/.rhapsody/agent-kubeconfig\n",
+            "body",
+        );
+        assert_eq!(
+            re_encode_decode(&configured).agent.kubeconfig,
+            "~/.rhapsody/agent-kubeconfig"
+        );
+        let absent = decode_map("", "body");
+        assert!(absent.agent.kubeconfig.is_empty());
+        assert_eq!(
+            nested(&encode(&absent).unwrap().config, "agent", "kubeconfig"),
+            None
+        );
     }
 
     #[test]

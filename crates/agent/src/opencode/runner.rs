@@ -1287,6 +1287,7 @@ impl OpencodeSession {
             turn = turn_n,
             attempt = attempt.unwrap_or(-1),
             resume = !resume.is_empty(),
+            kubeconfig = (!self.cfg.kubeconfig.is_empty()).then_some(self.cfg.kubeconfig.as_str()),
             "opencode turn start"
         );
         // A session adopted from a retained record (STUDIO-1043) seeds `session_id`, so turn 1
@@ -1586,6 +1587,16 @@ impl OpencodeSession {
         {
             auth.apply(&mut env);
         }
+        crate::cluster::apply_env(&mut env, &cfg.kubeconfig);
+        if !cfg.kubeconfig.is_empty() {
+            let home = match crate::cluster::credential_home() {
+                Ok(home) => home,
+                Err(e) => return (failed(Usage::default()), Some(e)),
+            };
+            if let Err(e) = crate::cluster::opencode_env(&mut env, &cfg.kubeconfig, &home) {
+                return (failed(Usage::default()), Some(e));
+            }
+        }
         let control_env_bytes = control.password.len()
             + "OPENCODE_SERVER_PASSWORD=".len()
             + "OPENCODE_SERVER_USERNAME=opencode".len()
@@ -1861,6 +1872,7 @@ impl OpencodeSession {
                         abort = true;
                         break;
                     }
+                    crate::cluster::log_refusal(&self.cfg.kubeconfig, &line);
                     let c = classify(&line);
                     if !c.progress { self.tee_stdout(&line); }
                     // Every line carries the session id and there is no announcement line, so seed
@@ -2543,6 +2555,33 @@ mkdir "$XDG_DATA_HOME/opencode/.lock" || exit 1
         assert_eq!(
             std::fs::metadata(&source).unwrap().modified().unwrap(),
             mtime
+        );
+        session.stop().await.unwrap();
+        s.assert_state_gone();
+    }
+
+    #[tokio::test]
+    async fn manager_cluster_credentials_survive_the_environment_allowlist() {
+        let _env = crate::ENV_GUARD.write().await;
+        let _sentinels = crate::cluster::TestEnv::install();
+        let mut s = Setup::new(SUCCESS);
+        s.runner.cfg.kubeconfig = "/fake/agent-kubeconfig".into();
+        let session = s.start();
+        let (_, err) = session.run_turn("cluster", None, None, &|_| {}).await;
+        assert!(err.is_none(), "{err:?}");
+        let env = s.env("cluster");
+        assert_eq!(env["KUBECONFIG"], "/fake/agent-kubeconfig");
+        assert!(!env.values().any(|v| v.contains("operator-sentinel")));
+        let config: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
+        assert_eq!(config["permission"]["*"], "deny");
+        assert_eq!(config["tools"]["bash"], false);
+        assert_eq!(config["permission"]["read"]["*"], "deny");
+        assert!(
+            config["permission"]["read"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .any(|p| p.ends_with("/.kube/*"))
         );
         session.stop().await.unwrap();
         s.assert_state_gone();
@@ -3563,6 +3602,61 @@ printf '{"type":"step_finish","sessionID":"ses_stable","part":{"reason":"stop"}}
         );
         assert_eq!(argv[0], "run");
         assert!(argv.contains(&"--dir".to_string()) && argv.contains(&ws));
+    }
+
+    #[tokio::test]
+    async fn cluster_credentials_reach_the_spawned_child_on_every_turn() {
+        let _env = ENV_GUARD.write().await;
+        let _sentinels = crate::cluster::TestEnv::install();
+        let scripts = TempDir::new();
+        let dump = scripts.path().join("cluster-env.txt");
+        let script = write_script(
+            &scripts,
+            "cluster.sh",
+            &format!(
+                "env > '{}'\nprintf '{{\"type\":\"step_finish\",\"sessionID\":\"ses_x\",\"part\":{{\"reason\":\"stop\"}}}}\\n'\n",
+                dump.display()
+            ),
+        );
+        let auth = seeded_auth(&scripts);
+        let state_root = TempDir::new();
+        let root = TempDir::new();
+        let ws = make_ws(&root, "w");
+        let mut runner = runner_for(&script, &root, &auth, &state_root.path().to_string_lossy());
+        runner.cfg.kubeconfig = "/fake/agent-kubeconfig".into();
+        let session = runner
+            .start_session(&ws, issue("CLUSTER-1"), None)
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            let (tr, err) = session.run_turn("p", None, None, &|_| {}).await;
+            assert_eq!(tr.status, TURN_SUCCEEDED, "{err:?}");
+            let env = std::fs::read_to_string(&dump).unwrap();
+            assert!(
+                env.lines()
+                    .any(|l| l == "KUBECONFIG=/fake/agent-kubeconfig")
+            );
+            assert!(!env.contains("operator-sentinel"));
+            let text = env
+                .lines()
+                .find_map(|l| l.strip_prefix("OPENCODE_CONFIG_CONTENT="))
+                .unwrap();
+            let config: serde_json::Value = serde_json::from_str(text).unwrap();
+            assert!(
+                config["permission"]["read"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .any(|p| p.ends_with("/.ssh/*"))
+            );
+            assert!(
+                config["permission"]["bash"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .any(|p| p.contains(".kube"))
+            );
+        }
     }
 
     // STUDIO-1584: the 1Password env reaches the opencode executor child too, in the legacy posture.
