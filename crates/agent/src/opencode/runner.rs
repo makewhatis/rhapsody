@@ -1593,7 +1593,12 @@ impl OpencodeSession {
                 Ok(home) => home,
                 Err(e) => return (failed(Usage::default()), Some(e)),
             };
-            if let Err(e) = crate::cluster::opencode_env(&mut env, &cfg.kubeconfig, &home) {
+            if let Err(e) = crate::cluster::opencode_env(
+                &mut env,
+                &cfg.kubeconfig,
+                &home,
+                std::path::Path::new(&request.directory),
+            ) {
                 return (failed(Usage::default()), Some(e));
             }
         }

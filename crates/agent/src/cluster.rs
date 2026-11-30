@@ -175,6 +175,7 @@ pub fn opencode_env(
     env: &mut Vec<String>,
     kubeconfig: &str,
     home: &str,
+    worktree: &std::path::Path,
 ) -> Result<(), crate::AgentError> {
     if kubeconfig.is_empty() {
         return Ok(());
@@ -229,12 +230,19 @@ pub fn opencode_env(
             )
         })?;
         for dir in credential_dirs(home) {
-            let pattern = if tool == "read" {
-                format!("{dir}/*")
+            if tool == "read" {
+                // OpenCode 1.18.30 asks for reads relative to instance.worktree, not absolute
+                // paths. Keep absolute rules as well, but do not rely on them for native reads.
+                let relative = opencode_read_path(&dir, worktree);
+                // Non-Git instances use / as instance.worktree.
+                let global = opencode_read_path(&dir, std::path::Path::new("/"));
+                for path in [&dir, &relative, &global] {
+                    rules.insert(path.clone(), serde_json::json!("deny"));
+                    rules.insert(format!("{path}/*"), serde_json::json!("deny"));
+                }
             } else {
-                shell_pattern(&dir, home)
-            };
-            rules.insert(pattern, serde_json::json!("deny"));
+                rules.insert(shell_pattern(&dir, home), serde_json::json!("deny"));
+            }
         }
         if tool == "read"
             && default != "deny"
@@ -242,6 +250,14 @@ pub fn opencode_env(
             && std::path::Path::new(kubeconfig).starts_with(format!("{home}/.kube"))
         {
             rules.insert(kubeconfig.into(), serde_json::json!("allow"));
+            rules.insert(
+                opencode_read_path(kubeconfig, worktree),
+                serde_json::json!("allow"),
+            );
+            rules.insert(
+                opencode_read_path(kubeconfig, std::path::Path::new("/")),
+                serde_json::json!("allow"),
+            );
         }
     }
     env.retain(|kv| !kv.starts_with("OPENCODE_CONFIG_CONTENT="));
@@ -249,8 +265,43 @@ pub fn opencode_env(
     Ok(())
 }
 
+/// Node's path.relative for the resolved absolute paths used by agent workspaces.
+/// Purely lexical: never canonicalize or enumerate the operator's credential directories.
+fn opencode_read_path(path: &str, worktree: &std::path::Path) -> String {
+    let target = std::path::Path::new(path).components().collect::<Vec<_>>();
+    let base = worktree.components().collect::<Vec<_>>();
+    let common = target.iter().zip(&base).take_while(|(a, b)| a == b).count();
+    let mut relative = std::path::PathBuf::new();
+    for _ in common..base.len() {
+        relative.push("..");
+    }
+    for component in &target[common..] {
+        relative.push(component.as_os_str());
+    }
+    relative.to_string_lossy().into_owned()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn opencode_native_read_paths_are_relative_to_the_instance_worktree() {
+        for (worktree, expected) in [
+            ("/fake/home/work", "../.kube/config"),
+            ("/fake/home/work/deep", "../../.kube/config"),
+            ("/elsewhere/work", "../../fake/home/.kube/config"),
+            ("/fake/home", ".kube/config"),
+            ("/", "fake/home/.kube/config"),
+        ] {
+            assert_eq!(
+                super::opencode_read_path(
+                    "/fake/home/.kube/config",
+                    std::path::Path::new(worktree)
+                ),
+                expected
+            );
+        }
+    }
+
     #[test]
     fn refusals_are_logged_without_tool_content_only_when_enabled() {
         #[derive(Clone)]
@@ -399,7 +450,13 @@ mod tests {
         let settings = super::claude_settings("/agent/config", "/fake/home");
         let denies = settings["permissions"]["deny"].as_array().unwrap();
         let mut env = Vec::new();
-        super::opencode_env(&mut env, "/agent/config", "/fake/home").unwrap();
+        super::opencode_env(
+            &mut env,
+            "/agent/config",
+            "/fake/home",
+            std::path::Path::new("/fake/home/work"),
+        )
+        .unwrap();
         let config: serde_json::Value =
             serde_json::from_str(env[0].split_once('=').unwrap().1).unwrap();
         for dir in [
@@ -416,6 +473,12 @@ mod tests {
             );
             assert!(denies.contains(&serde_json::json!(format!("Bash({bash})"))));
             assert_eq!(config["permission"]["read"][format!("{dir}/*")], "deny");
+            let relative = format!("../{}", dir.strip_prefix("/fake/home/").unwrap());
+            assert_eq!(config["permission"]["read"][&relative], "deny");
+            assert_eq!(
+                config["permission"]["read"][format!("{relative}/*")],
+                "deny"
+            );
             assert_eq!(config["permission"]["bash"][bash], "deny");
         }
     }
@@ -424,13 +487,32 @@ mod tests {
     fn opencode_preserves_manager_posture_and_unset_config() {
         let original = vec![r#"OPENCODE_CONFIG_CONTENT={"permission":{"*":"deny","symphony_*":"allow"},"tools":{"bash":false}}"#.into()];
         let mut env = original.clone();
-        super::opencode_env(&mut env, "", "/fake/home").unwrap();
+        super::opencode_env(
+            &mut env,
+            "",
+            "/fake/home",
+            std::path::Path::new("/fake/home/work"),
+        )
+        .unwrap();
         assert_eq!(env, original);
-        super::opencode_env(&mut env, "/agent/config", "/fake/home").unwrap();
+        super::opencode_env(
+            &mut env,
+            "/fake/home/.kube/agent-config",
+            "/fake/home",
+            std::path::Path::new("/fake/home/work"),
+        )
+        .unwrap();
         let config: serde_json::Value =
             serde_json::from_str(env[0].split_once('=').unwrap().1).unwrap();
         assert_eq!(config["permission"]["*"], "deny");
         assert_eq!(config["permission"]["read"]["*"], "deny");
+        assert!(
+            !config["permission"]["read"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|a| a == "allow")
+        );
         assert_eq!(config["permission"]["bash"]["*"], "deny");
         assert_eq!(config["permission"]["symphony_*"], "allow");
         assert_eq!(config["tools"]["bash"], false);
@@ -439,7 +521,13 @@ mod tests {
     #[test]
     fn opencode_keeps_existing_permissions_and_orders_the_agent_file_exception_last() {
         let mut env = vec![r#"OPENCODE_CONFIG_CONTENT={"model":"existing/model","permission":{"read":{"*.env":"deny"},"bash":"ask"}}"#.into()];
-        super::opencode_env(&mut env, "/fake/home/.kube/agent-config", "/fake/home").unwrap();
+        super::opencode_env(
+            &mut env,
+            "/fake/home/.kube/agent-config",
+            "/fake/home",
+            std::path::Path::new("/fake/home/work"),
+        )
+        .unwrap();
         let text = env[0].split_once('=').unwrap().1;
         let config: serde_json::Value = serde_json::from_str(text).unwrap();
         assert_eq!(config["model"], "existing/model");
@@ -447,6 +535,11 @@ mod tests {
         assert_eq!(config["permission"]["read"]["*.env"], "deny");
         assert!(config["permission"]["read"].get("*").is_none());
         assert_eq!(config["permission"]["read"]["/fake/home/.kube/*"], "deny");
+        assert_eq!(config["permission"]["read"]["../.kube/*"], "deny");
+        assert_eq!(
+            config["permission"]["read"]["../.kube/agent-config"],
+            "allow"
+        );
         assert_eq!(
             config["permission"]["read"]["/fake/home/.kube/agent-config"],
             "allow"
@@ -456,5 +549,6 @@ mod tests {
             text.find("/fake/home/.kube/*").unwrap()
                 < text.find("/fake/home/.kube/agent-config").unwrap()
         );
+        assert!(text.find("../.kube/*").unwrap() < text.find("../.kube/agent-config").unwrap());
     }
 }
